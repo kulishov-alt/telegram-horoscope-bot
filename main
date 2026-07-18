@@ -1,0 +1,384 @@
+import logging
+import os
+from datetime import datetime, timedelta
+import pytz
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler, ConversationHandler
+from telegram.constants import ParseMode
+
+# Настройка логирования
+logging.basicConfig(
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+# Токен бота
+BOT_TOKEN = "8648712684:AAHUJTDu55+BEDxvfC-ZgUHdEqG0Vas3k"
+
+# Состояния разговора
+ZODIAC, BIRTH_DATE, BIRTH_TIME, TIMEZONE, LANGUAGE, PAYMENT = range(6)
+
+# Знаки зодиака
+ZODIAC_SIGNS = {
+    'aries': ('♈ Овен', 'Aries', '白羊'),
+    'taurus': ('♉ Телец', 'Taurus', '金牛'),
+    'gemini': ('♊ Близнецы', 'Gemini', '双子'),
+    'cancer': ('♋ Рак', 'Cancer', '巨蟹'),
+    'leo': ('♌ Лев', 'Leo', '狮子'),
+    'virgo': ('♍ Дева', 'Virgo', '处女'),
+    'libra': ('♎ Весы', 'Libra', '天秤'),
+    'scorpio': ('♏ Скорпион', 'Scorpio', '天蝎'),
+    'sagittarius': ('♐ Стрелец', 'Sagittarius', '射手'),
+    'capricorn': ('♑ Козерог', 'Capricorn', '摩羯'),
+    'aquarius': ('♒ Водолей', 'Aquarius', '水瓶'),
+    'pisces': ('♓ Рыбы', 'Pisces', '双鱼'),
+}
+
+# Гороскопы по дням (примеры - можно расширить)
+HOROSCOPES = {
+    'russian': {
+        'aries': {
+            'love': '💕 Любовь: Благоприятный день для общения с близким человеком. Откройте сердце.',
+            'work': '💼 Работа: Новые возможности приходят к вам. Не бойтесь брать инициативу.',
+            'health': '🏃 Здоровье: Хороший день для физической активности. Движение - жизнь!',
+            'advice': '🌟 Совет дня: Слушайте свою интуицию, она вам подскажет правильный путь.',
+        },
+        'taurus': {
+            'love': '💕 Любовь: День спокойствия и гармонии. Укрепляйте отношения.',
+            'work': '💼 Работа: Время для аналитической работы. Все пойдёт по плану.',
+            'health': '🏃 Здоровье: Отличный день для отдыха и восстановления сил.',
+            'advice': '🌟 Совет дня: Будьте терпеливы, результаты придут к тем, кто верит.',
+        },
+    },
+    'english': {
+        'aries': {
+            'love': '💕 Love: A favorable day for communication with a loved one. Open your heart.',
+            'work': '💼 Work: New opportunities come your way. Don\'t be afraid to take initiative.',
+            'health': '🏃 Health: A good day for physical activity. Movement is life!',
+            'advice': '🌟 Advice: Listen to your intuition, it will show you the right path.',
+        },
+        'taurus': {
+            'love': '💕 Love: A day of calm and harmony. Strengthen your relationships.',
+            'work': '💼 Work: Time for analytical work. Everything will go according to plan.',
+            'health': '🏃 Health: A great day for rest and recovery.',
+            'advice': '🌟 Advice: Be patient, results come to those who believe.',
+        },
+    },
+    'chinese': {
+        'aries': {
+            'love': '💕 爱情: 今天是与亲人交流的好日子。打开你的心扉。',
+            'work': '💼 工作: 新机会向您而来。不要害怕主动出击。',
+            'health': '🏃 健康: 非常适合进行体育活动的一天。运动就是生命！',
+            'advice': '🌟 建议: 倾听你的直觉，它将引导你走上正确的道路。',
+        },
+        'taurus': {
+            'love': '💕 爱情: 平静和谐的一天。加强你的关系。',
+            'work': '💼 工作: 进行分析工作的时间。一切都会按计划进行。',
+            'health': '🏃 健康: 适合休息和恢复体力的好日子。',
+            'advice': '🌟 建议: 要有耐心，成功属于那些坚持相信的人。',
+        },
+    }
+}
+
+# Стандартные гороскопы для знаков
+def get_zodiac_range(zodiac_key):
+    ranges = {
+        'aries': '21.03 - 20.04',
+        'taurus': '21.04 - 20.05',
+        'gemini': '21.05 - 20.06',
+        'cancer': '21.06 - 22.07',
+        'leo': '23.07 - 22.08',
+        'virgo': '23.08 - 22.09',
+        'libra': '23.09 - 22.10',
+        'scorpio': '23.10 - 21.11',
+        'sagittarius': '22.11 - 21.12',
+        'capricorn': '22.12 - 20.01',
+        'aquarius': '21.01 - 18.02',
+        'pisces': '19.02 - 20.03',
+    }
+    return ranges.get(zodiac_key, '')
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Начало разговора"""
+    user = update.effective_user
+    
+    # Основное сообщение с выбором знака
+    message_text = (
+        "✨ **Добро пожаловать в Личный Гороскоп!** ✨\n\n"
+        "Выберите свой знак зодиака:"
+    )
+    
+    # Создаем кнопки для знаков
+    keyboard = []
+    zodiac_list = list(ZODIAC_SIGNS.items())
+    
+    for i in range(0, len(zodiac_list), 3):
+        row = []
+        for j in range(3):
+            if i + j < len(zodiac_list):
+                key, (ru, en, ch) = zodiac_list[i + j]
+                row.append(InlineKeyboardButton(ru, callback_data=f'zodiac_{key}'))
+        keyboard.append(row)
+    
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(
+        message_text,
+        reply_markup=reply_markup,
+        parse_mode=ParseMode.MARKDOWN
+    )
+    
+    return ZODIAC
+
+async def select_zodiac(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Сохраняем выбранный знак зодиака"""
+    query = update.callback_query
+    await query.answer()
+    
+    # Извлекаем знак из callback_data
+    zodiac_key = query.data.split('_')[1]
+    context.user_data['zodiac'] = zodiac_key
+    context.user_data['user_id'] = update.effective_user.id
+    
+    zodiac_ru, zodiac_en, zodiac_ch = ZODIAC_SIGNS[zodiac_key]
+    
+    await query.edit_message_text(
+        text=f"✅ Вы выбрали: {zodiac_ru}\n\n"
+             f"Теперь введите дату вашего рождения в формате: **ДД.МM.ГГГГ**\n"
+             f"Пример: 04.04.1990",
+        parse_mode=ParseMode.MARKDOWN
+    )
+    
+    return BIRTH_DATE
+
+async def get_birth_date(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Сохраняем дату рождения"""
+    date_text = update.message.text.strip()
+    
+    try:
+        # Проверяем формат даты
+        birth_date = datetime.strptime(date_text, '%d.%m.%Y')
+        context.user_data['birth_date'] = date_text
+        
+        await update.message.reply_text(
+            "✅ Дата сохранена!\n\n"
+            "Теперь введите время рождения в формате: **ЧЧ:МM**\n"
+            "Пример: 14:30\n\n"
+            "Если не помните точно, напишите: **неизвестно**",
+            parse_mode=ParseMode.MARKDOWN
+        )
+        return BIRTH_TIME
+    except ValueError:
+        await update.message.reply_text(
+            "❌ Неверный формат даты.\n"
+            "Пожалуйста, введите в формате: **ДД.МM.ГГГГ**\n"
+            "Пример: 04.04.1990",
+            parse_mode=ParseMode.MARKDOWN
+        )
+        return BIRTH_DATE
+
+async def get_birth_time(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Сохраняем время рождения"""
+    time_text = update.message.text.strip()
+    
+    if time_text.lower() == 'неизвестно':
+        context.user_data['birth_time'] = 'неизвестно'
+    else:
+        try:
+            birth_time = datetime.strptime(time_text, '%H:%M')
+            context.user_data['birth_time'] = time_text
+        except ValueError:
+            await update.message.reply_text(
+                "❌ Неверный формат времени.\n"
+                "Пожалуйста, введите в формате: **ЧЧ:МM**\n"
+                "Пример: 14:30",
+                parse_mode=ParseMode.MARKDOWN
+            )
+            return BIRTH_TIME
+    
+    # Предлагаем выбрать язык
+    keyboard = [
+        [InlineKeyboardButton("🇷🇺 Русский", callback_data='lang_russian')],
+        [InlineKeyboardButton("🇬🇧 English", callback_data='lang_english')],
+        [InlineKeyboardButton("🇨🇳 中文", callback_data='lang_chinese')],
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await update.message.reply_text(
+        "Выберите язык для гороскопа:",
+        reply_markup=reply_markup
+    )
+    
+    return LANGUAGE
+
+async def select_language(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Сохраняем язык"""
+    query = update.callback_query
+    await query.answer()
+    
+    lang = query.data.split('_')[1]
+    context.user_data['language'] = lang
+    
+    # Показываем демо-гороскоп
+    zodiac_key = context.user_data['zodiac']
+    
+    if lang == 'russian':
+        demo_text = (
+            f"✨ **Ваш демо-гороскоп** ✨\n\n"
+            f"{ZODIAC_SIGNS[zodiac_key][0]}\n"
+            f"{get_zodiac_range(zodiac_key)}\n\n"
+        )
+        if zodiac_key in HOROSCOPES['russian']:
+            h = HOROSCOPES['russian'][zodiac_key]
+            demo_text += f"{h['love']}\n{h['work']}\n{h['health']}\n{h['advice']}"
+        
+        payment_text = (
+            "\n\n💎 **Полная версия: $1/месяц**\n\n"
+            "✨ Включает:\n"
+            "• Развёрнутый анализ\n"
+            "• Рассылка каждый день\n"
+            "• Расчёт по вашим параметрам\n"
+            "• Эксклюзивные советы\n\n"
+            "Хотите подписаться?"
+        )
+    elif lang == 'english':
+        demo_text = (
+            f"✨ **Your Demo Horoscope** ✨\n\n"
+            f"{ZODIAC_SIGNS[zodiac_key][1]}\n"
+            f"{get_zodiac_range(zodiac_key)}\n\n"
+        )
+        if zodiac_key in HOROSCOPES['english']:
+            h = HOROSCOPES['english'][zodiac_key]
+            demo_text += f"{h['love']}\n{h['work']}\n{h['health']}\n{h['advice']}"
+        
+        payment_text = (
+            "\n\n💎 **Full Version: $1/month**\n\n"
+            "✨ Includes:\n"
+            "• Detailed analysis\n"
+            "• Daily horoscope delivery\n"
+            "• Personal calculations\n"
+            "• Exclusive tips\n\n"
+            "Want to subscribe?"
+        )
+    else:  # chinese
+        demo_text = (
+            f"✨ **您的演示星座运势** ✨\n\n"
+            f"{ZODIAC_SIGNS[zodiac_key][2]}\n"
+            f"{get_zodiac_range(zodiac_key)}\n\n"
+        )
+        if zodiac_key in HOROSCOPES['chinese']:
+            h = HOROSCOPES['chinese'][zodiac_key]
+            demo_text += f"{h['love']}\n{h['work']}\n{h['health']}\n{h['advice']}"
+        
+        payment_text = (
+            "\n\n💎 **完整版: $1/月**\n\n"
+            "✨ 包括:\n"
+            "• 详细分析\n"
+            "• 每日星座运势\n"
+            "• 个人计算\n"
+            "• 独家建议\n\n"
+            "想要订阅吗?"
+        )
+    
+    # Кнопки платежа
+    keyboard = [
+        [InlineKeyboardButton("💳 Подписаться ($1)", callback_data='subscribe')],
+        [InlineKeyboardButton("❌ Отмена", callback_data='cancel')],
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await query.edit_message_text(
+        text=demo_text + payment_text,
+        reply_markup=reply_markup,
+        parse_mode=ParseMode.MARKDOWN
+    )
+    
+    return PAYMENT
+
+async def handle_payment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Обработка платежа"""
+    query = update.callback_query
+    await query.answer()
+    
+    if query.data == 'subscribe':
+        # Создаём счёт через Telegram Stars
+        await context.bot.send_invoice(
+            chat_id=update.effective_chat.id,
+            title="Personal Horoscope Subscription",
+            description="Monthly access to personalized horoscope",
+            payload="horoscope_subscription_1month",
+            provider_token="",  # Telegram Stars не нужен токен провайдера
+            currency="XTR",  # Telegram Stars
+            prices=[{"label": "Monthly Subscription", "amount": 1}],  # 1 звезда = примерно $1
+            start_parameter="horoscope_sub"
+        )
+        await query.answer("Открываю платёж...")
+    else:
+        await query.edit_message_text("❌ Подписка отменена.")
+    
+    return ConversationHandler.END
+
+async def precheckout_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Ответ на pre-checkout query"""
+    query = update.pre_checkout_query
+    
+    if query.invoice_payload == 'horoscope_subscription_1month':
+        await query.answer(ok=True)
+    else:
+        await query.answer(ok=False, error_message="Что-то пошло не так с платежом")
+
+async def successful_payment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Уведомление об успешном платеже"""
+    user = update.effective_user
+    
+    # Сохраняем подписчика
+    user_data = context.user_data
+    
+    success_text = (
+        "✅ **Спасибо за подписку!**\n\n"
+        "Вы будете получать полный гороскоп каждый день в 08:00.\n\n"
+        f"📊 Ваши данные:\n"
+        f"• Знак: {ZODIAC_SIGNS[user_data.get('zodiac', '')][0]}\n"
+        f"• Дата рождения: {user_data.get('birth_date', '')}\n"
+        f"• Время: {user_data.get('birth_time', '')}\n\n"
+        "Спасибо за доверие! 🌟"
+    )
+    
+    await update.message.reply_text(success_text, parse_mode=ParseMode.MARKDOWN)
+    
+    # Логируем подписку
+    logger.info(f"Новый подписчик: {user.id} - {user.full_name}")
+
+async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Отмена разговора"""
+    await update.message.reply_text("❌ Разговор отменён.")
+    return ConversationHandler.END
+
+def main():
+    """Запуск бота"""
+    application = Application.builder().token(BOT_TOKEN).build()
+    
+    # Обработчик разговора
+    conv_handler = ConversationHandler(
+        entry_points=[CommandHandler('start', start)],
+        states={
+            ZODIAC: [CallbackQueryHandler(select_zodiac)],
+            BIRTH_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_birth_date)],
+            BIRTH_TIME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_birth_time)],
+            LANGUAGE: [CallbackQueryHandler(select_language)],
+            PAYMENT: [CallbackQueryHandler(handle_payment)],
+        },
+        fallbacks=[CommandHandler('cancel', cancel)],
+    )
+    
+    application.add_handler(conv_handler)
+    application.add_handler(CallbackQueryHandler(handle_payment, pattern='^(subscribe|cancel)$'))
+    application.add_pre_checkout_query_handler(precheckout_callback)
+    application.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_callback))
+    
+    # Запуск бота
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
+
+if __name__ == '__main__':
+    main()
